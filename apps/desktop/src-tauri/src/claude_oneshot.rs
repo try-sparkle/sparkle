@@ -3661,9 +3661,20 @@ mod tests {
     /// Run `body` with a subscriber capturing everything, and return what was emitted. Same
     /// `MakeWriter`-over-a-shared-buffer pattern `concierge_lint_log` uses, and for the same reason:
     /// the property under test is what actually reached the log, which nothing else can observe.
+    ///
+    /// SERIALIZED ON PURPOSE. `with_default` scopes the subscriber to this thread, but tracing's
+    /// callsite interest cache and max-level hint are PROCESS-GLOBAL and are rebuilt whenever any
+    /// dispatcher is created or dropped. Two sibling tests capturing at once (cargo's default
+    /// parallel runner) race on that rebuild, so one test's buffer can come back missing its own
+    /// lines — a deterministic red under parallelism that passes with `--test-threads=1`
+    /// (bead sparkle-8372z). Holding one lock for the whole capture removes the overlap.
     fn captured_logs(body: impl FnOnce()) -> String {
         use std::io::Write;
         use std::sync::{Arc, Mutex};
+
+        static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+        // A capture test that panicked poisons the lock; the guard protects no data, so recover.
+        let _serial = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         #[derive(Clone)]
         struct Shared(Arc<Mutex<Vec<u8>>>);
